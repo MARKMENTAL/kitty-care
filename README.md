@@ -84,6 +84,28 @@ remove old ones yourself if they pile up.
 
 Reload kitty with `ctrl+shift+f5` (or restart it) to see the changes.
 
+## Fonts aren't applied
+
+kitty scans installed fonts once, when it starts, and keeps that list for the
+life of the process. Reloading the config with `ctrl+shift+f5` re-reads
+`font_family` but does not rescan fonts, so a font installed while kitty is
+running silently falls back to the generic monospace face.
+
+If a newly installed font isn't used:
+
+1. Refresh fontconfig's index:
+
+   ```sh
+   fc-cache -f ~/.local/share/fonts
+   ```
+
+2. Re-apply the config with `kitty-care`.
+3. Quit **all** kitty windows so the process exits.
+4. Start kitty again.
+
+Fonts in subdirectories of `~/.local/share/fonts` are fine; both fontconfig
+and kitty scan them recursively.
+
 ## Development
 
 ```sh
