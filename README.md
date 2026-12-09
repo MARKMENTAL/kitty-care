@@ -4,10 +4,11 @@ Interactive theme and configuration generator for the
 [kitty](https://sw.kovidgoyal.net/kitty/) terminal.
 
 `kitty-care` walks you through choosing a color theme, an ANSI palette, a
-monospace font, the font size, and the background opacity, then writes
-kitty's config file. It does not overwrite settings it does not manage:
-`map`, `include`, `shell_integration`, comments, and any other keys you have
-added are kept as they are.
+monospace font, the font size, the background opacity, the tab bar
+appearance, and the cursor colors, then writes kitty's config file. It does
+not overwrite settings it does not manage: `map`, `include`,
+`shell_integration`, comments, and any other keys you have added are kept as
+they are.
 
 ## Requirements
 
@@ -77,12 +78,36 @@ bright = ["#414868", "#f7768e", "#9ece6a", "#e0af68",
 - `font_family` (kitty resolves the bold and italic faces itself)
 - `font_size`, `background`, `foreground`, `color0`–`color15`,
   `background_opacity`
+- `tab_bar_edge`, `tab_bar_style`, `tab_bar_background`,
+  `active_tab_background`, `active_tab_foreground`,
+  `inactive_tab_background`, `inactive_tab_foreground`
+- `cursor`, `cursor_text_color`
 
 Before every write the previous file is copied to
 `kitty.conf.<timestamp>.bak` next to the original. Backups are never pruned;
 remove old ones yourself if they pile up.
 
 Reload kitty with `ctrl+shift+f5` (or restart it) to see the changes.
+
+## Tab bar and cursor colors
+
+Both groups can either follow the active theme or use explicit colors.
+
+In theme mode, the tab bar takes its colors from the theme's foreground and
+background: the bar and inactive tabs use the background, the active tab is
+an inverted foreground block, and the cursor uses the foreground with the
+background as its text color. Changing the theme updates all of it
+automatically.
+
+Choose custom colors to override any of those values; unchanged prompts keep
+the theme value. `tab_bar_edge` (`top`/`bottom`) and `tab_bar_style`
+(`fade`, `hidden`, `powerline`, `separator`, `slant`) are also selectable.
+The `custom` tab bar style requires a `tab_bar.py` in kitty's config
+directory, so kitty-care detects and preserves it but does not offer it in
+the style menu.
+
+Tab and cursor changes apply on reload; newly installed fonts require a full
+restart, as described below.
 
 ## Fonts aren't applied
 

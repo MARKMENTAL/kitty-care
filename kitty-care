@@ -36,6 +36,15 @@ MANAGED_KEYS = frozenset({
     "background",
     "foreground",
     "background_opacity",
+    "tab_bar_edge",
+    "tab_bar_style",
+    "cursor",
+    "cursor_text_color",
+    "tab_bar_background",
+    "active_tab_background",
+    "active_tab_foreground",
+    "inactive_tab_background",
+    "inactive_tab_foreground",
 })
 COLOR_SUPPORTED = sys.stdout.isatty()
 
@@ -45,6 +54,34 @@ PALETTES_FILE = "ansi_palettes.toml"
 THEMES_ENV = "KITTY_CARE_THEMES"
 PALETTES_ENV = "KITTY_CARE_PALETTES"
 HEX_COLOR = re.compile(r"#[0-9a-fA-F]{6}")
+
+DEFAULT_TAB_EDGE = "bottom"
+DEFAULT_TAB_STYLE = "fade"
+TAB_BAR_EDGES = ("top", "bottom")
+TAB_BAR_STYLES = ("fade", "hidden", "powerline", "separator", "slant", "custom")
+TAB_BAR_STYLE_CHOICES = ("fade", "hidden", "powerline", "separator", "slant")
+CURSOR_COLOR_KEYS = ("cursor", "cursor_text_color")
+TAB_COLOR_KEYS = (
+    "tab_bar_background",
+    "active_tab_background",
+    "active_tab_foreground",
+    "inactive_tab_background",
+    "inactive_tab_foreground",
+)
+TAB_COLOR_LABELS = (
+    "Tab bar background",
+    "Active tab background",
+    "Active tab text",
+    "Inactive tab background",
+    "Inactive tab text",
+)
+CURSOR_COLOR_LABELS = ("Cursor color", "Cursor text color")
+SPECIAL_COLORS = {
+    "cursor": frozenset({"none"}),
+    "cursor_text_color": frozenset({"background"}),
+    "tab_bar_background": frozenset({"none"}),
+}
+_CANCEL = object()
 
 
 class ThemeFileError(Exception):
@@ -182,6 +219,10 @@ class Settings:
         self.font = ""
         self.size = DEFAULT_SIZE
         self.opacity = DEFAULT_OPACITY
+        self.tab_edge = DEFAULT_TAB_EDGE
+        self.tab_style = DEFAULT_TAB_STYLE
+        self.tab_colors = None
+        self.cursor_colors = None
 
 
 # ---------------------------------------------------------------------------
@@ -216,6 +257,59 @@ def parse_values(text):
         if len(parts) == 2:
             values[parts[0]] = parts[1].strip()
     return values
+
+
+def default_cursor_colors(fg, bg):
+    return (fg, bg)
+
+
+def default_tab_colors(fg, bg):
+    return (bg, fg, bg, bg, fg)
+
+
+def resolve_colors(custom, defaults):
+    if custom is None:
+        return defaults
+    return tuple(
+        value if value is not None else default
+        for value, default in zip(custom, defaults))
+
+
+def describe_colors(custom):
+    return "custom" if custom is not None else "theme default"
+
+
+def read_color_group(values, keys, defaults):
+    raw = [values.get(key, "").strip().lower() for key in keys]
+    if not any(raw):
+        return None
+    parsed = []
+    for key, value in zip(keys, raw):
+        if not value:
+            parsed.append(None)
+        elif HEX_COLOR.fullmatch(value):
+            parsed.append(value)
+        elif value in SPECIAL_COLORS.get(key, ()):
+            parsed.append(value)
+        else:
+            parsed.append(None)
+    if not any(value is not None for value in parsed):
+        return None
+    if defaults is None:
+        return tuple(parsed)
+    resolved = tuple(
+        value if value is not None else default
+        for value, default in zip(parsed, defaults))
+    return None if resolved == defaults else resolved
+
+
+def theme_colors(settings):
+    if settings.theme < 0:
+        return None
+    fg, bg, normal, bright = THEMES[THEME_NAMES[settings.theme]]
+    if settings.palette >= 0:
+        normal, bright = PALETTES[PALETTE_NAMES[settings.palette]]
+    return fg, bg, normal, bright
 
 
 def load_settings(path):
@@ -257,6 +351,22 @@ def load_settings(path):
     if 0.0 <= opacity <= 1.0:
         settings.opacity = opacity
 
+    edge = values.get("tab_bar_edge", "").strip().lower()
+    if edge in TAB_BAR_EDGES:
+        settings.tab_edge = edge
+    style = values.get("tab_bar_style", "").strip().lower()
+    if style in TAB_BAR_STYLES:
+        settings.tab_style = style
+
+    cursor_defaults = tab_defaults = None
+    if HEX_COLOR.fullmatch(foreground) and HEX_COLOR.fullmatch(background):
+        cursor_defaults = default_cursor_colors(foreground, background)
+        tab_defaults = default_tab_colors(foreground, background)
+    settings.cursor_colors = read_color_group(
+        values, CURSOR_COLOR_KEYS, cursor_defaults)
+    settings.tab_colors = read_color_group(
+        values, TAB_COLOR_KEYS, tab_defaults)
+
     print("\n--- Loaded Config ---")
     print("  Theme:     %s" % (
         THEME_NAMES[settings.theme] if settings.theme >= 0 else "<no match found>"))
@@ -265,6 +375,9 @@ def load_settings(path):
     print("  Font:      %s" % (settings.font or "<not set>"))
     print("  Size:      %d" % settings.size)
     print("  Opacity:   %.2f" % settings.opacity)
+    print("  Tab bar:   %s, %s, %s" % (
+        settings.tab_edge, settings.tab_style, describe_colors(settings.tab_colors)))
+    print("  Cursor:    %s" % describe_colors(settings.cursor_colors))
     return settings
 
 
@@ -310,6 +423,21 @@ def ask_float(label, low, high):
         print("Please enter a number between %.1f and %.1f." % (low, high))
 
 
+def ask_color(label, default=None):
+    while True:
+        hint = " [%s]" % default if default else ""
+        raw = ask("%s%s: " % (label, hint)).strip()
+        if not raw:
+            return default
+        if raw.casefold() == "q":
+            return _CANCEL
+        match = re.fullmatch(r"#?([0-9a-fA-F]{6})", raw)
+        if match:
+            return "#" + match.group(1).lower()
+        print("Enter a color as #rrggbb, or press Enter to keep %s." % (
+            default or "the theme color"))
+
+
 # ---------------------------------------------------------------------------
 # Menu
 # ---------------------------------------------------------------------------
@@ -337,15 +465,20 @@ def show_menu(settings):
     print("  Font:      %s" % (settings.font or "<not set>"))
     print("  Size:      %d" % settings.size)
     print("  Opacity:   %.2f" % settings.opacity)
+    print("  Tab bar:   %s, %s, %s" % (
+        settings.tab_edge, settings.tab_style, describe_colors(settings.tab_colors)))
+    print("  Cursor:    %s" % describe_colors(settings.cursor_colors))
     print()
     print("[1] Select Theme")
     print("[2] Select ANSI Palette")
     print("[3] Select Font")
     print("[4] Set Font Size")
     print("[5] Set Opacity")
-    print("[6] Apply Config")
-    print("[7] Load Current Config")
-    print("[8] Exit")
+    print("[6] Configure Tab Bar")
+    print("[7] Select Cursor Colors")
+    print("[8] Apply Config")
+    print("[9] Load Current Config")
+    print("[10] Exit")
     print()
 
 
@@ -376,6 +509,116 @@ def select_palette(settings):
         return
     settings.palette = choice - 1
     print("ANSI palette set to: %s" % PALETTE_NAMES[settings.palette])
+
+
+def select_tab_colors(settings):
+    print("\n--- Tab Bar Colors ---")
+    print("[1] Theme default")
+    print("[2] Custom colors")
+    choice = ask_int("\nChoice (Enter to cancel): ", 1, 2)
+    if choice is None:
+        print("Cancelled.")
+        return
+    if choice == 1:
+        settings.tab_colors = None
+        print("Tab bar colors reset to theme default.")
+        return
+
+    colors = theme_colors(settings)
+    if colors is None:
+        defaults = (None,) * len(TAB_COLOR_KEYS)
+    else:
+        defaults = default_tab_colors(colors[0], colors[1])
+    values = []
+    for label, default in zip(TAB_COLOR_LABELS, defaults):
+        value = ask_color(label, default)
+        if value is _CANCEL:
+            print("Cancelled.")
+            return
+        values.append(value)
+    values = tuple(values)
+    settings.tab_colors = None if values == tuple(defaults) else values
+    print("Tab bar colors set to: %s" % describe_colors(settings.tab_colors))
+
+
+def select_tab_edge(settings):
+    print("\n--- Tab Bar Edge ---")
+    for index, edge in enumerate(TAB_BAR_EDGES, 1):
+        marker = " (current)" if edge == settings.tab_edge else ""
+        print("[%d] %s%s" % (index, edge.capitalize(), marker))
+    choice = ask_int("\nChoice (Enter to cancel): ", 1, len(TAB_BAR_EDGES))
+    if choice is None:
+        print("Cancelled.")
+        return
+    settings.tab_edge = TAB_BAR_EDGES[choice - 1]
+    print("Tab bar edge set to: %s" % settings.tab_edge)
+
+
+def select_tab_style(settings):
+    print("\n--- Tab Bar Style ---")
+    if settings.tab_style == "custom":
+        print("Current style: custom (requires tab_bar.py; not offered here)")
+    for index, style in enumerate(TAB_BAR_STYLE_CHOICES, 1):
+        marker = " (current)" if style == settings.tab_style else ""
+        print("[%d] %s%s" % (index, style, marker))
+    choice = ask_int("\nChoice (Enter to cancel): ", 1, len(TAB_BAR_STYLE_CHOICES))
+    if choice is None:
+        print("Cancelled.")
+        return
+    settings.tab_style = TAB_BAR_STYLE_CHOICES[choice - 1]
+    print("Tab bar style set to: %s" % settings.tab_style)
+
+
+def configure_tab_bar(settings):
+    while True:
+        print("\n--- Configure Tab Bar ---")
+        print("  Colors: %s" % describe_colors(settings.tab_colors))
+        print("  Edge:   %s" % settings.tab_edge)
+        print("  Style:  %s" % settings.tab_style)
+        print()
+        print("[1] Colors")
+        print("[2] Edge")
+        print("[3] Style")
+        print("[4] Back")
+        choice = ask_int("\nChoice (Enter to go back): ", 1, 4)
+        if choice is None or choice == 4:
+            return
+        if choice == 1:
+            select_tab_colors(settings)
+        elif choice == 2:
+            select_tab_edge(settings)
+        else:
+            select_tab_style(settings)
+
+
+def select_cursor_colors(settings):
+    print("\n--- Cursor Colors ---")
+    print("[1] Theme default")
+    print("[2] Custom colors")
+    choice = ask_int("\nChoice (Enter to cancel): ", 1, 2)
+    if choice is None:
+        print("Cancelled.")
+        return
+    if choice == 1:
+        settings.cursor_colors = None
+        print("Cursor colors reset to theme default.")
+        return
+
+    colors = theme_colors(settings)
+    if colors is None:
+        defaults = (None,) * len(CURSOR_COLOR_KEYS)
+    else:
+        defaults = default_cursor_colors(colors[0], colors[1])
+    values = []
+    for label, default in zip(CURSOR_COLOR_LABELS, defaults):
+        value = ask_color(label, default)
+        if value is _CANCEL:
+            print("Cancelled.")
+            return
+        values.append(value)
+    values = tuple(values)
+    settings.cursor_colors = None if values == tuple(defaults) else values
+    print("Cursor colors set to: %s" % describe_colors(settings.cursor_colors))
 
 
 # ---------------------------------------------------------------------------
@@ -468,9 +711,9 @@ def set_opacity(settings):
 # ---------------------------------------------------------------------------
 
 def render(existing, settings):
-    fg, bg, normal, bright = THEMES[THEME_NAMES[settings.theme]]
-    if settings.palette >= 0:
-        normal, bright = PALETTES[PALETTE_NAMES[settings.palette]]
+    fg, bg, normal, bright = theme_colors(settings)
+    cursor = resolve_colors(settings.cursor_colors, default_cursor_colors(fg, bg))
+    tabs = resolve_colors(settings.tab_colors, default_tab_colors(fg, bg))
 
     kept = []
     for raw in (existing or "").splitlines():
@@ -496,7 +739,14 @@ def render(existing, settings):
     ]
     block.extend("color%d %s" % (index, color) for index, color in enumerate(normal))
     block.extend("color%d %s" % (index + 8, color) for index, color in enumerate(bright))
-    block.extend(["", "background_opacity %.2f" % settings.opacity])
+    block.extend("%s %s" % pair for pair in zip(CURSOR_COLOR_KEYS, cursor))
+    block.extend("%s %s" % pair for pair in zip(TAB_COLOR_KEYS, tabs))
+    block.extend([
+        "tab_bar_edge %s" % settings.tab_edge,
+        "tab_bar_style %s" % settings.tab_style,
+        "",
+        "background_opacity %.2f" % settings.opacity,
+    ])
 
     lines = kept + ([""] if kept else []) + block
     return "\n".join(lines) + "\n"
@@ -577,6 +827,8 @@ def print_help():
     print("  - Search installed monospace fonts (via fc-list)")
     print("  - Set the font size (%d-%d)" % (MIN_FONT_SIZE, MAX_FONT_SIZE))
     print("  - Set the background opacity (0.0-1.0)")
+    print("  - Configure tab bar colors, edge, and style")
+    print("  - Set cursor colors")
     print("  - Write the config")
     print()
     print("Existing settings that kitty-care does not manage are preserved,")
@@ -606,7 +858,7 @@ def main(argv):
 
     while True:
         show_menu(settings)
-        raw = ask("Choice (1-8, Enter to exit): ").strip()
+        raw = ask("Choice (1-10, Enter to exit): ").strip()
         if not raw:
             print("\nSayonara, goodbye!")
             return 0
@@ -615,8 +867,8 @@ def main(argv):
         except ValueError:
             print("Invalid input. Please enter a number.")
             continue
-        if not 1 <= choice <= 8:
-            print("Invalid choice. Please select 1-8.")
+        if not 1 <= choice <= 10:
+            print("Invalid choice. Please select 1-10.")
             continue
 
         if choice == 1:
@@ -630,9 +882,13 @@ def main(argv):
         elif choice == 5:
             set_opacity(settings)
         elif choice == 6:
+            configure_tab_bar(settings)
+        elif choice == 7:
+            select_cursor_colors(settings)
+        elif choice == 8:
             if write_config(settings):
                 return 0
-        elif choice == 7:
+        elif choice == 9:
             settings = load_settings(path)
         else:
             print("\nSayonara, goodbye!")
